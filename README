@@ -1,27 +1,81 @@
-ChronoFS: Time-Versioned File System for xv6
-ChronoFS is a modified file system for the xv6 teaching operating system that adds copy-on-write versioning, snapshots, and advanced file recovery on top of the original xv6 file system.​
+# ChronoFS: Time-Versioned File System for xv6
 
-Project goals
-ChronoFS aims to:
+ChronoFS is an experimental time-versioned file system built on top of the xv6 teaching operating system. The project extends the original xv6 file system with copy-on-write versioning, snapshot support, crash-aware recovery mechanisms, and historical file reconstruction capabilities.
 
-Prevent data loss from accidental deletes or overwrites by keeping past versions of files.
+The goal of ChronoFS is to explore modern file system concepts such as immutable version chains, snapshot isolation, journaling integration, and recovery-oriented storage design within a minimal UNIX-like kernel environment.
 
-Allow “time-travel” access to previous file states and system-wide snapshots.
+---
 
-Improve crash resilience with journaling while staying simple enough for educational use.​
+## Features
 
-Core features:
+### Copy-on-Write (CoW) Versioning
 
-Copy-on-write (CoW) file versioning.
+ChronoFS preserves historical versions of files using a copy-on-write strategy. Instead of overwriting blocks directly, modified data is written to new blocks while older versions remain accessible.
 
-Per-file version history and time-based recovery.
+### File Version History
 
-System snapshots (named points-in-time).
+Each file maintains a recoverable version chain, allowing access to older states after modifications or accidental overwrites.
 
-Integration with a file recovery mechanism.
+### Snapshot Support
 
-Hooks for journaling and future space optimizations (dedup / GC).
+The file system supports point-in-time snapshots of the entire filesystem state. Snapshots provide consistent recovery targets and enable rollback-style restoration.
 
+### File Recovery Mechanism
 
-Acknowledgements
-Base OS and original file system from the xv6 teaching operating system by MIT PDOS.
+ChronoFS integrates recovery-oriented metadata handling to restore deleted or corrupted files when historical versions still exist on disk.
+
+### Journaling Hooks
+
+The design includes hooks for journaling and crash-consistency extensions to improve resilience against unexpected shutdowns and partial writes.
+
+### Extensible Storage Architecture
+
+The filesystem layout is designed to support future enhancements such as:
+
+* Block deduplication
+* Garbage collection
+* Incremental snapshots
+* Version pruning
+* Metadata compression
+
+---
+
+## Technical Concepts Explored
+
+* UNIX filesystem internals
+* Inode and block management
+* Copy-on-write storage design
+* Snapshot isolation
+* Crash consistency
+* Recovery-oriented computing
+* Kernel-level systems programming
+* Persistent version chains
+
+---
+
+## Motivation
+
+Traditional xv6 overwrites file data in-place, making accidental deletion and corruption irreversible. ChronoFS modifies this behavior by introducing persistent historical state tracking while preserving the simplicity of xv6 for educational experimentation.
+
+The project serves as a research and learning platform for understanding the tradeoffs between performance, storage overhead, consistency, and recoverability in filesystem design.
+
+---
+
+## Future Work
+
+* Incremental snapshot engine
+* Background garbage collector
+* Userspace snapshot utilities
+* Block reference counting
+* Lightweight journaling layer
+* Recovery CLI tools
+* Metadata integrity verification
+
+---
+
+## Acknowledgements
+
+ChronoFS is built on top of the xv6 teaching operating system developed by MIT PDOS.
+
+* Original xv6 source: https://github.com/mit-pdos/xv6-riscv
+
