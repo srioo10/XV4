@@ -78,4 +78,3 @@ The project serves as a research and learning platform for understanding the tra
 ChronoFS is built on top of the xv6 teaching operating system developed by MIT PDOS.
 
 * Original xv6 source: https://github.com/mit-pdos/xv6-riscv
-
