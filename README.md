@@ -44,9 +44,10 @@ draft one
 
 ## Build and run
 
-Needs a 32-bit capable gcc and QEMU (Ubuntu: `sudo apt install gcc-multilib qemu-system-x86`, Fedora: `sudo dnf install gcc glibc-devel.i686 qemu-system-x86`).
+Needs a 32-bit capable gcc and QEMU (Ubuntu: `sudo apt install gcc-multilib qemu-system-x86`, Fedora: `sudo dnf install gcc glibc-devel.i686 qemu-system-x86`). Tested on Ubuntu 24.04 (CI) and Fedora 44. At the `$` prompt, try `ls`, then the commands from the demo.
 
 ```bash
+git clone https://github.com/srioo10/XV4 && cd XV4
 make qemu-nox      # boots xv6 in the terminal; Ctrl-a x to quit
 tests/demo.sh      # boots, runs the demo above, checks the restored contents
 ```
@@ -75,6 +76,12 @@ Everything else is upstream xv6.
 - Only the 10 direct blocks are versioned, so files up to 5 KB.
 - At most 10 versions per file and 100 snapshots.
 
+## Status
+
+Finished course project, version 1.0.0. CI boots it in QEMU and runs the demo on every push.
+
 The full design write-up is in [`xv4-final.pdf`](xv4-final.pdf).
 
-Built on [xv6-public](https://github.com/mit-pdos/xv6-public) by MIT PDOS.
+## Licence and credits
+
+Built on [xv6-public](https://github.com/mit-pdos/xv6-public) by MIT PDOS, and released under the same MIT licence (see [LICENSE](LICENSE)).
