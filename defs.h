@@ -10,10 +10,6 @@ struct sleeplock;
 struct stat;
 struct superblock;
 struct version_info;
-struct snapshot_metadata;
-struct recovery_entry;
-struct deleted_entry;
-struct version_node;
 
 // bio.c
 void            binit(void);
@@ -59,55 +55,12 @@ void            stati(struct inode*, struct stat*);
 int             writei(struct inode*, char*, uint, uint);
 
 // ChronoFS: Version management (fs.c)
-uint            version_create(struct inode*, char*, uint, uint);
-struct version_node* version_get(uint);
+int             version_create(struct inode*, char*);
+int             version_restore(struct inode*, int);
 int             version_list(struct inode*, struct version_info*, int);
-void            init_deleted_list(void);
-void            add_deleted_file(char*, uint, uint);
-struct deleted_entry* find_deleted_file(char*);
-uint            recover_deleted_file(char*);
-void            version_free(uint);
 uint            get_timestamp(void);
 uint            balloc(uint);
 void            bfree(int, uint);
-
-// ChronoFS: snapshot.c
-void            snapshot_init(void);
-int             snapshot_create(char*);
-int             snapshot_restore(char*);
-int             snapshot_delete(char*);
-int             snapshot_list(struct snapshot_metadata*, int);
-
-// ChronoFS: recovery.c
-void            recovery_init(void);
-int             recover_file(char*, uint);
-int             undelete_file(char*);
-int             list_recoverable(struct recovery_entry*, int);
-int             list_deleted(struct deleted_entry*, int);
-struct inode*   get_file_at_time(char*, uint);
-int             list_versions(char*, struct version_info*, int);
-
-// ChronoFS: journal.c
-void            journal_init(void);
-int             journal_begin_tx(void);
-int             journal_log_write(uint, char*);
-int             journal_commit_tx(void);
-int             journal_abort_tx(void);
-void            journal_recover(void);
-
-// ChronoFS: gc.c
-void            gc_init(void);
-void            bref_init(void);
-int             bref_inc(uint);
-int             bref_dec(uint);
-int             bref_is_tracked(uint);
-uint            bref_get(uint);
-void            dedup_init(void);
-uint            dedup_hash(char*, uint);
-uint            dedup_find(uint);
-int             dedup_insert(uint, uint);
-int             gc_run(void);
-
 
 // ide.c
 void            ideinit(void);
@@ -141,6 +94,7 @@ void            microdelay(int);
 void            initlog(int dev);
 void            log_write(struct buf*);
 void            begin_op();
+void            begin_op_alone(void);
 void            end_op();
 
 // mp.c

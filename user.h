@@ -25,8 +25,6 @@ int sleep(int);
 int uptime(void);
 int version_create(char*, char*);
 int version_list(char*, void*, int);
-int snapshot_create(char*);
-int snapshot_restore(char*);
 int recover_file(char*);
 int version_restore(char*, int);
 

@@ -409,7 +409,6 @@ forkret(void)
     initlog(ROOTDEV);
     
     // ChronoFS initialization (after FS is ready)
-    gc_init();
     cprintf("ChronoFS: Initialized\n");
   }
 

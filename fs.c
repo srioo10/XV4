@@ -20,10 +20,10 @@
 #include "fs.h"
 #include "buf.h"
 #include "file.h"
-#include "gc.h"
 
 #define min(a, b) ((a) < (b) ? (a) : (b))
 static void itrunc(struct inode*);
+static void versions_free(uint, uint);
 // there should be one superblock per disk device, but we run with
 // only one device
 struct superblock sb; 
@@ -53,9 +53,9 @@ bzero(int dev, int bno)
 
 // Blocks.
 
-// Allocate a zeroed disk block.
-uint
-balloc(uint dev)
+// Mark a free disk block as used. Its old contents stay. Returns 0 if the disk is full.
+static uint
+balloc_raw(uint dev)
 {
   int b, bi, m;
   struct buf *bp;
@@ -69,13 +69,24 @@ balloc(uint dev)
         bp->data[bi/8] |= m;  // Mark block in use.
         log_write(bp);
         brelse(bp);
-        bzero(dev, b + bi);
         return b + bi;
       }
     }
     brelse(bp);
   }
-  panic("balloc: out of blocks");
+  return 0;
+}
+
+// Allocate a zeroed disk block.
+uint
+balloc(uint dev)
+{
+  uint b = balloc_raw(dev);
+
+  if(b == 0)
+    panic("balloc: out of blocks");
+  bzero(dev, b);
+  return b;
 }
 
 // Free a disk block.
@@ -356,6 +367,8 @@ iput(struct inode *ip)
     release(&icache.lock);
     if(r == 1){
       // inode has no links and no other references: truncate and free.
+      versions_free(ip->dev, ip->version_head);
+      ip->version_head = 0;
       itrunc(ip);
       ip->type = 0;
       iupdate(ip);
@@ -432,15 +445,7 @@ itrunc(struct inode *ip)
   // Free direct blocks
   for(i = 0; i < NDIRECT; i++){
     if(ip->addrs[i]){
-      // ChronoFS: Only use refcount for recovered files
-      // Normal files just free blocks directly
-      if(bref_is_tracked(ip->addrs[i])){
-        if(bref_dec(ip->addrs[i]) == 0){
-          bfree(ip->dev, ip->addrs[i]);
-        }
-      } else {
-        bfree(ip->dev, ip->addrs[i]);
-      }
+      bfree(ip->dev, ip->addrs[i]);
       ip->addrs[i] = 0;
     }
   }
@@ -711,266 +716,208 @@ get_timestamp(void)
   return t;
 }
 
-// Create a new version node for a file
-// Returns block number of the version node, or 0 on failure
-uint
-version_create(struct inode *ip, char *description, uint desc_len, uint snapshot_id)
+// Every block reachable from addrs + indirect goes back to the free map.
+static void
+blocks_free(uint dev, uint *addrs, uint indirect)
 {
   struct buf *bp;
-  struct version_node *vnode;
-  uint vblock;
-  
-  // Allocate a block for the version node
-  vblock = balloc(ip->dev);
-  if(vblock == 0)
-    return 0;
-  
-  // Read and initialize the version node
-  bp = bread(ip->dev, vblock);
-  vnode = (struct version_node*)bp->data;
-  
-  memset(vnode, 0, sizeof(*vnode));
-  vnode->timestamp = get_timestamp();
-  vnode->prev_version = ip->version_head; // Link to previous version
-  vnode->file_size = ip->size;
-  vnode->refcount = 1;
-  vnode->snapshot_id = snapshot_id;
-  
-  // Copy data block addresses (Copy-on-Version)
-  vnode->nblocks = 0;
-  for(int i = 0; i < NDIRECT && i < VNODE_DATA_BLOCKS; i++){
-    if(ip->addrs[i]){
-      // Allocate a new block for the version
-      uint newblock = balloc(ip->dev);
-      if(newblock == 0) continue;
-      
-      // Copy data from file block to version block
-      struct buf *src = bread(ip->dev, ip->addrs[i]);
-      struct buf *dst = bread(ip->dev, newblock);
-      memmove(dst->data, src->data, BSIZE);
-      log_write(dst);
-      brelse(src);
+  uint i;
+
+  for(i = 0; i < NDIRECT; i++)
+    if(addrs[i])
+      bfree(dev, addrs[i]);
+  if(indirect){
+    bp = bread(dev, indirect);
+    for(i = 0; i < NINDIRECT; i++)
+      if(((uint*)bp->data)[i])
+        bfree(dev, ((uint*)bp->data)[i]);
+    brelse(bp);
+    bfree(dev, indirect);
+  }
+}
+
+// Copy n blocks, skipping holes. The copies are new blocks, so they are written
+// in place and not logged: a 70 KB file would never fit in the log.
+// to[] must be zeroed. Returns the number copied, or -1 if the disk is full.
+static int
+blocks_copy(uint dev, uint *from, uint *to, int n)
+{
+  struct buf *src, *dst;
+  int i, copied = 0;
+
+  for(i = 0; i < n; i++){
+    if(from[i] == 0)
+      continue;
+    if((to[i] = balloc_raw(dev)) == 0)
+      return -1;
+    src = bread(dev, from[i]);
+    dst = bread(dev, to[i]);
+    memmove(dst->data, src->data, BSIZE);
+    bwrite(dst);
+    brelse(dst);
+    brelse(src);
+    copied++;
+  }
+  return copied;
+}
+
+// Copy a whole block tree. Caller must be in begin_op_alone().
+// Returns the number of data blocks, or -1 with nothing left allocated.
+static int
+tree_copy(uint dev, uint *addrs, uint indirect, uint *newaddrs, uint *newindirect)
+{
+  struct buf *src, *dst;
+  int direct, more = 0;
+
+  memset(newaddrs, 0, NDIRECT * sizeof(uint));
+  *newindirect = 0;
+  direct = blocks_copy(dev, addrs, newaddrs, NDIRECT);
+  if(direct >= 0 && indirect){
+    if((*newindirect = balloc_raw(dev)) == 0)
+      more = -1;
+    else {
+      src = bread(dev, indirect);
+      dst = bread(dev, *newindirect);
+      memset(dst->data, 0, BSIZE);
+      more = blocks_copy(dev, (uint*)src->data, (uint*)dst->data, NINDIRECT);
+      bwrite(dst);
       brelse(dst);
-      
-      vnode->data_blocks[vnode->nblocks++] = newblock;
-      
-      // Increment refcount for the NEW block
-      bref_inc(newblock);
+      brelse(src);
     }
   }
-  
-  // Copy description if provided
-  if(description && desc_len > 0){
-    uint len = desc_len < 32 ? desc_len : 31;
-    memmove(vnode->description, description, len);
-    vnode->description[len] = 0;
+  if(direct < 0 || more < 0){
+    blocks_free(dev, newaddrs, *newindirect);
+    return -1;
   }
-  
-  // Simple checksum
-  vnode->checksum = vnode->timestamp + vnode->file_size + vnode->nblocks;
-  
+  return direct + more;
+}
+
+// Read a version node.
+void
+version_get(uint dev, uint vblock, struct version_node *v)
+{
+  struct buf *bp = bread(dev, vblock);
+  memmove(v, bp->data, sizeof(*v));
+  brelse(bp);
+}
+
+// Free this version and every older one.
+static void
+versions_free(uint dev, uint vblock)
+{
+  struct version_node v;
+
+  while(vblock){
+    version_get(dev, vblock, &v);
+    blocks_free(dev, v.addrs, v.indirect);
+    bfree(dev, vblock);
+    vblock = v.prev_version;
+  }
+}
+
+// Keep the newest `keep` versions. Caller holds ip->lock.
+static void
+versions_trim(struct inode *ip, int keep)
+{
+  struct buf *bp;
+  struct version_node v;
+  uint vblock = ip->version_head;
+
+  while(vblock && --keep > 0){
+    version_get(ip->dev, vblock, &v);
+    vblock = v.prev_version;
+  }
+  if(vblock == 0)
+    return;
+  bp = bread(ip->dev, vblock);
+  versions_free(ip->dev, ((struct version_node*)bp->data)->prev_version);
+  ((struct version_node*)bp->data)->prev_version = 0;
   log_write(bp);
   brelse(bp);
-  
-  // Update inode with new version head
+}
+
+// Save the file as a new version. Caller holds ip->lock inside begin_op_alone().
+// Returns 0, or -1 if this is not a plain file or the disk is full.
+int
+version_create(struct inode *ip, char *description)
+{
+  struct version_node v;
+  struct buf *bp;
+  uint vblock;
+  int n;
+
+  if(ip->type != T_FILE)
+    return -1;
+  memset(&v, 0, sizeof(v));
+  if((vblock = balloc_raw(ip->dev)) == 0)
+    return -1;
+  if((n = tree_copy(ip->dev, ip->addrs, ip->indirect, v.addrs, &v.indirect)) < 0){
+    bfree(ip->dev, vblock);
+    return -1;
+  }
+  v.timestamp = get_timestamp();
+  v.prev_version = ip->version_head;
+  v.nblocks = n;
+  v.file_size = ip->size;
+  safestrcpy(v.description, description, sizeof(v.description));
+
+  bp = bread(ip->dev, vblock);
+  memset(bp->data, 0, BSIZE);
+  memmove(bp->data, &v, sizeof(v));
+  log_write(bp);
+  brelse(bp);
+
   ip->version_head = vblock;
   iupdate(ip);
-  
-  return vblock;
-}
-
-
-
-// Get a version node by block number
-struct version_node*
-version_get(uint vblock)
-{
-  static struct version_node vnode;
-  struct buf *bp;
-  
-  if(vblock == 0)
-    return 0;
-  
-  bp = bread(ROOTDEV, vblock);
-  memmove(&vnode, bp->data, sizeof(vnode));
-  brelse(bp);
-  
-  return &vnode;
-}
-
-// List all versions of a file
-// Returns number of versions found
-int
-version_list(struct inode *ip, struct version_info *buf, int max)
-{
-  uint vblock;
-  struct version_node *vnode;
-  int count = 0;
-  
-  vblock = ip->version_head;
-  
-  while(vblock != 0 && count < max){
-    vnode = version_get(vblock);
-    if(vnode == 0)
-      break;
-    
-    buf[count].version_num = count;
-    buf[count].timestamp = vnode->timestamp;
-    buf[count].file_size = vnode->file_size;
-    buf[count].block_count = vnode->nblocks;
-    memmove(buf[count].description, vnode->description, 32);
-    
-    count++;
-    vblock = vnode->prev_version;
-  }
-  
-  return count;
-}
-
-// Snapshot management
-struct snapshot_metadata snapshots[MAX_SNAPSHOTS];
-struct spinlock snapshot_lock;
-
-void
-init_snapshot_list(void)
-{
-  initlock(&snapshot_lock, "snapshots");
-  memset(snapshots, 0, sizeof(snapshots));
-}
-
-// Create a system-wide snapshot
-int
-snapshot_create(char *name)
-{
-  int i;
-  uint id;
-  
-  acquire(&snapshot_lock);
-  
-  // Find empty slot
-  for(i = 0; i < MAX_SNAPSHOTS; i++){
-    if(!snapshots[i].valid)
-      break;
-  }
-  
-  if(i == MAX_SNAPSHOTS){
-    release(&snapshot_lock);
-    return -1; // No space
-  }
-  
-  // Initialize snapshot metadata
-  memmove(snapshots[i].name, name, 32);
-  snapshots[i].timestamp = get_timestamp();
-  snapshots[i].id = i + 1;
-  snapshots[i].valid = 1;
-  id = snapshots[i].id;
-  
-  release(&snapshot_lock);
-  
-  cprintf("Snapshot '%s' created successfully (ID: %d)\n", name, id);
-  return id;
-}
-
-int
-snapshot_restore(char *name)
-{
-  // Placeholder for restore logic
-  return -1;
-}
-
-// Deleted files tracking
-struct deleted_entry deleted_files[MAX_DELETED_FILES];
-struct spinlock deleted_lock;
-
-void
-init_deleted_list(void)
-{
-  initlock(&deleted_lock, "deleted_files");
-  memset(deleted_files, 0, sizeof(deleted_files));
-}
-
-// Add a file to the deleted list
-void
-add_deleted_file(char *name, uint inum, uint version_head)
-{
-  int i;
-  acquire(&deleted_lock);
-  
-  // Find empty slot
-  for(i = 0; i < MAX_DELETED_FILES; i++){
-    if(!deleted_files[i].valid){
-      memmove(deleted_files[i].name, name, DIRSIZ);
-      deleted_files[i].inum = inum;
-      deleted_files[i].version_head = version_head;
-      deleted_files[i].delete_time = get_timestamp();
-      deleted_files[i].valid = 1;
-      break;
-    }
-  }
-  
-  release(&deleted_lock);
-}
-
-// Find a deleted file by name
-struct deleted_entry*
-find_deleted_file(char *name)
-{
-  int i;
-  // Note: caller must hold deleted_lock if they want to modify
-  // For simple lookup, we just scan
-  
-  for(i = 0; i < MAX_DELETED_FILES; i++){
-    if(deleted_files[i].valid && strncmp(deleted_files[i].name, name, DIRSIZ) == 0){
-      return &deleted_files[i];
-    }
-  }
+  versions_trim(ip, MAX_VERSIONS_PER_FILE);
   return 0;
 }
 
-// Recover a deleted file
-// Returns version_head on success, 0 on failure
-uint
-recover_deleted_file(char *name)
+// Put version number `num` (0 = newest) back as the file's contents.
+// Caller holds ip->lock inside begin_op_alone().
+int
+version_restore(struct inode *ip, int num)
 {
-  struct deleted_entry *de;
-  uint vhead = 0;
-  
-  acquire(&deleted_lock);
-  de = find_deleted_file(name);
-  if(de){
-    vhead = de->version_head;
-    de->valid = 0; // Remove from list
+  struct version_node v;
+  uint addrs[NDIRECT], indirect, vblock = ip->version_head;
+
+  if(ip->type != T_FILE || num < 0)
+    return -1;
+  for(;;){
+    if(vblock == 0)
+      return -1;
+    version_get(ip->dev, vblock, &v);
+    if(num-- == 0)
+      break;
+    vblock = v.prev_version;
   }
-  release(&deleted_lock);
-  
-  return vhead;
+  // Copy first, free after: until the commit, the old contents must survive.
+  if(tree_copy(ip->dev, v.addrs, v.indirect, addrs, &indirect) < 0)
+    return -1;
+  itrunc(ip);
+  memmove(ip->addrs, addrs, sizeof(addrs));
+  ip->indirect = indirect;
+  ip->size = v.file_size;
+  iupdate(ip);
+  return 0;
 }
 
-// Free a version node and its resources
-void
-version_free(uint vblock)
+// List the versions of a file, newest first. Caller holds ip->lock.
+int
+version_list(struct inode *ip, struct version_info *buf, int max)
 {
-  struct version_node *vnode;
-  
-  if(vblock == 0)
-    return;
-  
-  vnode = version_get(vblock);
-  if(vnode == 0)
-    return;
-  
-  // Decrement reference counts for data blocks
-  for(uint i = 0; i < vnode->nblocks; i++){
-    if(vnode->data_blocks[i]){
-      uint refcount = bref_dec(vnode->data_blocks[i]);
-      // If refcount reaches 0, free the block
-      if(refcount == 0){
-        bfree(ROOTDEV, vnode->data_blocks[i]);
-      }
-    }
-  }
-  
-  // Free the version node block itself
-  bfree(ROOTDEV, vblock);
-}
+  struct version_node v;
+  uint vblock = ip->version_head;
+  int count;
 
+  for(count = 0; vblock != 0 && count < max; count++){
+    version_get(ip->dev, vblock, &v);
+    buf[count].version_num = count;
+    buf[count].timestamp = v.timestamp;
+    buf[count].file_size = v.file_size;
+    buf[count].block_count = v.nblocks;
+    memmove(buf[count].description, v.description, sizeof(v.description));
+    vblock = v.prev_version;
+  }
+  return count;
+}

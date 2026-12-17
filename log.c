@@ -42,6 +42,7 @@ struct log {
   int size;
   int outstanding; // how many FS sys calls are executing.
   int committing;  // in commit(), please wait.
+  int alone;       // one op has the log to itself, please wait.
   int dev;
   struct logheader lh;
 };
@@ -127,7 +128,7 @@ begin_op(void)
 {
   acquire(&log.lock);
   while(1){
-    if(log.committing){
+    if(log.committing || log.alone){
       sleep(&log, &log.lock);
     } else if(log.lh.n + (log.outstanding+1)*MAXOPBLOCKS > LOGSIZE){
       // this op might exhaust log space; wait for commit.
@@ -138,6 +139,20 @@ begin_op(void)
       break;
     }
   }
+}
+
+// ChronoFS: start an op with no other op running and an empty log.
+// Every block that is free now is also free on disk, so the op may write
+// new blocks in place, outside the log. A crash before commit leaves them free.
+void
+begin_op_alone(void)
+{
+  acquire(&log.lock);
+  while(log.committing || log.alone || log.outstanding > 0)
+    sleep(&log, &log.lock);
+  log.alone = 1;
+  log.outstanding = 1;
+  release(&log.lock);
 }
 
 // called at the end of each FS system call.
@@ -168,6 +183,7 @@ end_op(void)
     commit();
     acquire(&log.lock);
     log.committing = 0;
+    log.alone = 0;
     wakeup(&log);
     release(&log.lock);
   }

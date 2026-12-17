@@ -127,6 +127,22 @@ main(int argc, char *argv[])
   strcpy(de.name, "..");
   iappend(rootino, &de, sizeof(de));
 
+  // ChronoFS: deleted files that have versions wait in here
+  inum = ialloc(T_DIR);
+  bzero(&de, sizeof(de));
+  de.inum = xshort(inum);
+  strcpy(de.name, ".");
+  iappend(inum, &de, sizeof(de));
+  strcpy(de.name, TRASH + 1);
+  iappend(rootino, &de, sizeof(de));
+  bzero(&de, sizeof(de));
+  de.inum = xshort(rootino);
+  strcpy(de.name, "..");
+  iappend(inum, &de, sizeof(de));
+  rinode(rootino, &din);
+  din.nlink = xshort(2);      // for the ".." above
+  winode(rootino, &din);
+
   for(i = 2; i < argc; i++){
     assert(index(argv[i], '/') == 0);
 

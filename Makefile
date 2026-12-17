@@ -4,7 +4,6 @@ OBJS = \
 	exec.o\
 	file.o\
 	fs.o\
-	gc.o\
 	ide.o\
 	ioapic.o\
 	kalloc.o\
@@ -190,7 +189,6 @@ UPROGS=\
 	_usertests\
 	_wc\
 	_zombie\
-	_testchrono\
 	_mkver\
 	_isver\
 	_mksnap\

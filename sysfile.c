@@ -185,10 +185,10 @@ isdirempty(struct inode *dp)
 int
 sys_unlink(void)
 {
-  struct inode *ip, *dp;
+  struct inode *ip, *dp, *trash, *old = 0;
   struct dirent de;
   char name[DIRSIZ], *path;
-  uint off;
+  uint off, oldoff;
 
   if(argstr(0, &path) < 0)
     return -1;
@@ -198,6 +198,7 @@ sys_unlink(void)
     end_op();
     return -1;
   }
+  trash = namei(TRASH);
 
   ilock(dp);
 
@@ -216,9 +217,18 @@ sys_unlink(void)
     goto bad;
   }
   
-  // ChronoFS: If file has versions, track it before deletion
-  if(ip->type == T_FILE && ip->version_head != 0){
-    add_deleted_file(name, ip->inum, ip->version_head);
+  // ChronoFS: the last link to a file with versions moves to the trash.
+  if(ip->type == T_FILE && ip->version_head && ip->nlink == 1 && trash && trash != dp){
+    ilock(trash);
+    if((old = dirlookup(trash, name, &oldoff)) != 0){   // only the newest file of each name is kept
+      memset(&de, 0, sizeof(de));
+      if(writei(trash, (char*)&de, oldoff, sizeof(de)) != sizeof(de))
+        panic("unlink: trash");
+    }
+    if(dirlink(trash, name, ip->inum) < 0)
+      panic("unlink: trash dirlink");
+    iunlock(trash);
+    ip->nlink++;        // the trash's link
   }
 
   memset(&de, 0, sizeof(de));
@@ -233,6 +243,14 @@ sys_unlink(void)
   ip->nlink--;
   iupdate(ip);
   iunlockput(ip);
+  if(old){
+    ilock(old);
+    old->nlink--;
+    iupdate(old);
+    iunlockput(old);
+  }
+  if(trash)
+    iput(trash);
 
   end_op();
 
@@ -240,6 +258,8 @@ sys_unlink(void)
 
 bad:
   iunlockput(dp);
+  if(trash)
+    iput(trash);
   end_op();
   return -1;
 }
@@ -454,238 +474,104 @@ sys_pipe(void)
 int
 sys_version_create(void)
 {
-  char *path;
-  char *desc;
+  char *path, *desc;
   struct inode *ip;
-  int len;
+  int r;
 
   if(argstr(0, &path) < 0 || argstr(1, &desc) < 0)
     return -1;
-  
-  // Calculate description length
-  len = 0;
-  while(desc[len]) len++;
-
-  begin_op();
+  begin_op_alone();
   if((ip = namei(path)) == 0){
     end_op();
     return -1;
   }
-  
   ilock(ip);
-  uint vblock = version_create(ip, desc, len, 0);
-  if(vblock == 0){
-    iunlockput(ip);
-    end_op();
-    return -1;
-  }
-  
+  r = version_create(ip, desc);
   iunlockput(ip);
   end_op();
-  return 0;
+  return r;
 }
 
 int
 sys_version_list(void)
 {
-  char *path;
-  void *buf;
-  int max_entries;
+  char *path, *buf;
+  int max, count;
   struct inode *ip;
-  int count;
 
-  if(argstr(0, &path) < 0 || argptr(1, (void*)&buf, 0) < 0 || argint(2, &max_entries) < 0)
+  if(argstr(0, &path) < 0 || argint(2, &max) < 0 || max < 0)
     return -1;
-
+  if(max > MAX_VERSIONS_PER_FILE)
+    max = MAX_VERSIONS_PER_FILE;
+  if(argptr(1, &buf, max * sizeof(struct version_info)) < 0)
+    return -1;
   begin_op();
   if((ip = namei(path)) == 0){
     end_op();
     return -1;
   }
-  
   ilock(ip);
-  count = version_list(ip, (struct version_info*)buf, max_entries);
+  count = version_list(ip, (struct version_info*)buf, max);
   iunlockput(ip);
   end_op();
   return count;
 }
 
-int
-sys_snapshot_create(void)
-{
-  char *desc;
-  
-  if(argstr(0, &desc) < 0)
-    return -1;
-    
-  return snapshot_create(desc);
-}
-
-
-int
-sys_snapshot_restore(void)
-{
-  char *desc;
-  
-  if(argstr(0, &desc) < 0)
-    return -1;
-    
-  // Not implemented yet - placeholder
-  return -1;
-}
-
+// Move a deleted file, with its versions, from the trash to the current directory.
 int
 sys_recover_file(void)
 {
   char *name;
-  struct inode *ip;
-  struct version_node *vnode;
-  
+  struct inode *dp, *trash, *ip = 0;
+  struct dirent de;
+  uint off;
+  int r = -1;
+
   if(argstr(0, &name) < 0)
     return -1;
-    
-  // Find deleted file info
-  uint vhead = recover_deleted_file(name);
-  if(vhead == 0)
-    return -1; // Not found or not recoverable
-    
   begin_op();
-  
-  // Allocate new inode
-  ip = ialloc(ROOTDEV, T_FILE);
-  if(ip == 0){
+  if((trash = namei(TRASH)) == 0){
     end_op();
     return -1;
   }
-  
-  ilock(ip);  // Lock the inode before modifying
-  
-  // Explicitly set inode fields
-  ip->type = T_FILE;
-  ip->nlink = 1;
-  
-  // Restore content from version by COPYING blocks (not sharing)
-  vnode = version_get(vhead);
-  if(vnode){
-    ip->size = vnode->file_size;
-    // Don't link to version history - just restore the latest content
-    ip->version_head = 0;
-    
-    // Copy blocks from version (create new blocks with same data)
-    // This avoids reference counting and shared ownership issues
-    for(int i = 0; i < vnode->nblocks && i < NDIRECT; i++){
-      uint new_block = balloc(ip->dev);
-      if(new_block == 0){
-        iunlockput(ip);
-        end_op();
-        return -1;
-      }
-      
-      // Copy data from version block to new block
-      struct buf *src_bp = bread(ip->dev, vnode->data_blocks[i]);
-      struct buf *dst_bp = bread(ip->dev, new_block);
-      memmove(dst_bp->data, src_bp->data, BSIZE);
-      log_write(dst_bp);
-      brelse(dst_bp);
-      brelse(src_bp);
-      
-      ip->addrs[i] = new_block;
+  dp = idup(myproc()->cwd);
+  if(dp != trash && namecmp(name, ".") != 0 && namecmp(name, "..") != 0){
+    ilock(dp);
+    ilock(trash);
+    if((ip = dirlookup(trash, name, &off)) != 0 && dp->nlink > 0 && dirlink(dp, name, ip->inum) == 0){
+      memset(&de, 0, sizeof(de));
+      if(writei(trash, (char*)&de, off, sizeof(de)) != sizeof(de))
+        panic("recover: trash");
+      r = 0;
     }
+    iunlock(trash);
+    iunlock(dp);
   }
-  
-  iupdate(ip);  // Write inode to disk
-  
-  // Create directory entry
-  if(dirlink(namei("."), name, ip->inum) < 0){
-    ip->nlink = 0;
-    iupdate(ip);
-    iunlockput(ip);
-    end_op();
-    return -1;
-  }
-  
-  iunlockput(ip);
+  if(ip)
+    iput(ip);
+  iput(dp);
+  iput(trash);
   end_op();
-  return 0;
+  return r;
 }
 
 int
 sys_version_restore(void)
 {
   char *path;
-  int version_num;
   struct inode *ip;
-  
-  if(argstr(0, &path) < 0 || argint(1, &version_num) < 0)
+  int num, r;
+
+  if(argstr(0, &path) < 0 || argint(1, &num) < 0)
     return -1;
-  
-  begin_op();
-  
+  begin_op_alone();
   if((ip = namei(path)) == 0){
     end_op();
     return -1;
   }
-  
   ilock(ip);
-  
-  // Get the target version from the version chain
-  struct version_node *vnode = 0;
-  uint vblock = ip->version_head;
-  int current_version = 0;
-  
-  // Walk the version chain to find the target version
-  while(vblock != 0){
-    vnode = version_get(vblock);
-    if(vnode == 0)
-      break;
-    
-    if(current_version == version_num){
-      // Found the target version - restore it
-      
-      // 1. Free current blocks
-      for(int i = 0; i < NDIRECT; i++){
-        if(ip->addrs[i]){
-          if(bref_is_tracked(ip->addrs[i])){
-             if(bref_dec(ip->addrs[i]) == 0) bfree(ip->dev, ip->addrs[i]);
-          } else {
-             bfree(ip->dev, ip->addrs[i]);
-          }
-          ip->addrs[i] = 0;
-        }
-      }
-      
-      // 2. Restore from version by COPYING blocks (safe)
-      ip->size = vnode->file_size;
-      
-      for(int i = 0; i < vnode->nblocks && i < NDIRECT; i++){
-        // Allocate new block
-        uint newblock = balloc(ip->dev);
-        if(newblock == 0) break; // Should handle error better but panic avoidance
-        
-        // Copy data
-        struct buf *src = bread(ip->dev, vnode->data_blocks[i]);
-        struct buf *dst = bread(ip->dev, newblock);
-        memmove(dst->data, src->data, BSIZE);
-        log_write(dst);
-        brelse(src);
-        brelse(dst);
-        
-        ip->addrs[i] = newblock;
-      }
-      
-      iupdate(ip);
-      iunlockput(ip);
-      end_op();
-      return 0;
-    }
-    
-    current_version++;
-    vblock = vnode->prev_version;
-  }
-  
-  // Version not found
+  r = version_restore(ip, num);
   iunlockput(ip);
   end_op();
-  return -1;
+  return r;
 }
-
