@@ -63,7 +63,7 @@ xv6's log holds 30 blocks, and a full-size file has 138. So the copies skip the 
 
 ## The power-cut test
 
-`tests/powercut.py` boots the kernel under QEMU, which records every disk write, and runs 29 commands. Then it rebuilds the disk as it was after write 1, write 2, and so on, replays the log as a boot would, and checks that no block is lost or used twice, that link counts are right, and that each `mkver`, `restorever`, `rm` and `recover` either happened completely or not at all. That's 837 power cuts in about 12 seconds. Six of the cut disks are also booted to confirm that the real kernel recovers to the same bytes.
+`tests/powercut.py` boots the kernel under QEMU, which records every disk write, and runs 29 commands. Then it rebuilds the disk as it was after write 1, write 2, and so on, replays the log as a boot would, and checks that no block is lost or used twice, that link counts are right, and that each `mkver`, `restorever`, `rm` and `recover` either happened completely or not at all. That's about a thousand power cuts in 15 seconds. Six of the cut disks are also booted to confirm that the real kernel recovers to the same bytes.
 
 To check the test itself, I planted three bugs: freeing blocks before copying, writing to the disk before the log commits, and leaking the blocks of dropped versions. It caught all three.
 
