@@ -129,6 +129,7 @@ main(int argc, char *argv[])
 
   // ChronoFS: deleted files that have versions wait in here
   inum = ialloc(T_DIR);
+  assert(inum == TRASHINO);
   bzero(&de, sizeof(de));
   de.inum = xshort(inum);
   strcpy(de.name, ".");

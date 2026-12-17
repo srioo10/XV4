@@ -8,6 +8,7 @@
 // ChronoFS Configuration
 #define MAX_VERSIONS_PER_FILE 10    // the oldest version is dropped after this many
 #define TRASH "/.deleted"           // deleted files that have versions wait here
+#define TRASHINO 2                  // its i-number. Only unlink() puts things in it, and nobody removes it
 
 // Disk layout:
 // [ boot block | super block | log | inode blocks |

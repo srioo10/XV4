@@ -51,6 +51,7 @@ git clone https://github.com/srioo10/XV4 && cd XV4
 make qemu-nox      # boots xv6 in the terminal; Ctrl-a x to quit
 tests/demo.sh      # boots, runs the demo above, checks the restored contents
 tests/powercut.py  # cuts the power after every disk write and checks the disk
+tests/trash.py     # tries to delete or fill the trash from a program
 ```
 
 ## How it works
@@ -59,7 +60,7 @@ Each on-disk inode gained a `version_head` field. `mkver` calls the `version_cre
 
 xv6's log holds 30 blocks, and a full-size file has 138. So the copies skip the log: they go straight to blocks that are free on disk, and only the version node, the inode and the free map are logged. If the power goes before the commit, those blocks are still free and nothing happened. This is safe only if no other system call has just freed one of those blocks in a transaction that isn't committed yet, so `mkver` and `restorever` wait for the log to empty and then run alone (`begin_op_alone` in `log.c`). `restorever` copies the old version first and frees the current blocks after, for the same reason.
 
-`rm` on a file that has versions moves it to `/.deleted`, and `recover` moves it back with its whole history, also after a reboot. `rm .deleted/name` deletes it for good. A snapshot (`mksnap`) is one version per named file, tagged with the snapshot name; `restore_snap` finds that tag in each file's chain.
+`rm` on a file that has versions moves it to `/.deleted`, and `recover` moves it back with its whole history, also after a reboot. `rm .deleted/name` deletes it for good. Programs can't delete the trash or put things in it; they used to be able to, and that could crash the kernel. A snapshot (`mksnap`) is one version per named file, tagged with the snapshot name; `restore_snap` finds that tag in each file's chain.
 
 ## The power-cut test
 

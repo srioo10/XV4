@@ -145,7 +145,7 @@ sys_link(void)
   if((dp = nameiparent(new, name)) == 0)
     goto bad;
   ilock(dp);
-  if(dp->dev != ip->dev || dirlink(dp, name, ip->inum) < 0){
+  if(dp->dev != ip->dev || dp->inum == TRASHINO || dirlink(dp, name, ip->inum) < 0){
     iunlockput(dp);
     goto bad;
   }
@@ -212,7 +212,7 @@ sys_unlink(void)
 
   if(ip->nlink < 1)
     panic("unlink: nlink < 1");
-  if(ip->type == T_DIR && !isdirempty(ip)){
+  if(ip->inum == TRASHINO || (ip->type == T_DIR && !isdirempty(ip))){
     iunlockput(ip);
     goto bad;
   }
@@ -280,6 +280,11 @@ create(char *path, short type, short major, short minor)
     if(type == T_FILE && ip->type == T_FILE)
       return ip;
     iunlockput(ip);
+    return 0;
+  }
+
+  if(dp->inum == TRASHINO){
+    iunlockput(dp);
     return 0;
   }
 
