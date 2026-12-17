@@ -88,9 +88,9 @@ Everything else is upstream xv6.
 
 ## Status
 
-Course project, finished, then reworked in version 1.1.0. CI boots it in QEMU and runs the demo and the power-cut test on every push.
+Course project, finished, then reworked. CI boots it in QEMU and runs the demo and the power-cut test on every push.
 
-The design write-up is in [`xv4-final.pdf`](xv4-final.pdf). It describes 1.0.0; the [changelog](CHANGELOG.md) lists what is different now.
+The design write-up is in [`xv4-final.pdf`](xv4-final.pdf). It describes the first version, which saved only the first 5 KB of a file and forgot deleted files at reboot.
 
 ## Licence and credits
 
